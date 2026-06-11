@@ -1,0 +1,20 @@
+name: shell Test
+
+vars:
+  target: world
+
+tasks:
+  - id: start
+    log: "Starting Dewit run for {{ target }}"
+
+  - id: pause
+    delay: 1s
+    dependsOn: start
+
+  - id: dockerTest
+    shell: pwsh -c new-item test.txt
+    dependsOn: pause
+
+  - id: shellEcho
+    shell: "echo Dewit shell task complete"
+    dependsOn: dockerTest

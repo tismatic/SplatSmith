@@ -1,0 +1,13 @@
+name: Output Chaining
+
+tasks:
+  - id: getMessage
+    shell: "echo hello-from-shell"
+
+  - id: printMessage
+    log: "Previous task returned: {{ tasks.getMessage.stdout }}"
+    dependsOn: getMessage
+
+  - id: printStatus
+    log: "getMessage status was {{ tasks.getMessage.status }} with exit code {{ tasks.getMessage.exitCode }}"
+    dependsOn: getMessage

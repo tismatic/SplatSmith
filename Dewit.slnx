@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Dewit.Cli/Dewit.Cli.csproj" />
+    <Project Path="src/Dewit.Core/Dewit.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Dewit.Core.Tests/Dewit.Core.Tests.csproj" />
+  </Folder>
+</Solution>

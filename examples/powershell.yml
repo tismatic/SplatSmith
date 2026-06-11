@@ -1,0 +1,15 @@
+name: PowerShell Provider Test
+
+vars:
+  name: Dewit
+
+tasks:
+  - id: greet
+    powershell: ./tasks/Write-Greeting.ps1
+    with:
+      Name: "{{ name }}"
+      Enabled: true
+
+  - id: done
+    log: "PowerShell task completed"
+    dependsOn: greet
