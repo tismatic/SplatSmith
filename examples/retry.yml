@@ -1,0 +1,17 @@
+name: Retry Example
+showOutput: true
+
+tasks:
+  - id: waitForHttpBin
+    rest:
+      method: GET
+      url: "https://httpbin.org/status/200"
+    timeout: 10s
+    retries: 3
+    delay: 1s
+    until: "result.statusCode == 200"
+    changedWhen: false
+
+  - id: report
+    log: "HTTP endpoint returned {{ tasks.waitForHttpBin.statusCode }} after {{ tasks.waitForHttpBin.status }}"
+    dependsOn: waitForHttpBin

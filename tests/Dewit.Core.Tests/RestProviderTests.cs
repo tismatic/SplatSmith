@@ -132,6 +132,82 @@ public sealed class RestProviderTests
         Assert.Equal("{\"name\":\"Dewit\"}", capturedBody);
     }
 
+    [Fact]
+    public async Task RunAsync_RetriesUntilConditionIsMet()
+    {
+        var calls = 0;
+        var runner = new DewitRunner(new HttpClient(new StubHttpHandler(_ =>
+        {
+            calls++;
+            return new HttpResponseMessage(calls < 3 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
+            {
+                Content = new StringContent(calls < 3 ? "not ready" : "ready", Encoding.UTF8, "text/plain")
+            };
+        })));
+
+        var blueprint = new Blueprint
+        {
+            Name = "Retry Test",
+            Tasks =
+            [
+                new TaskDefinition
+                {
+                    Id = "waitForApi",
+                    Action = "rest",
+                    ActionValue = new Dictionary<string, object?>
+                    {
+                        ["method"] = "GET",
+                        ["url"] = "https://example.test/health"
+                    },
+                    Retries = 3,
+                    Delay = "1ms",
+                    Until = "result.statusCode == 200"
+                }
+            ]
+        };
+
+        var results = await runner.RunAsync(blueprint);
+
+        Assert.Equal("ok", results[0].Status);
+        Assert.Equal(3, results[0].Attempts);
+        Assert.Equal(3, calls);
+    }
+
+    [Fact]
+    public async Task RunAsync_FailsWhenUntilConditionNeverMatches()
+    {
+        var runner = new DewitRunner(new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("pending", Encoding.UTF8, "text/plain")
+        })));
+
+        var blueprint = new Blueprint
+        {
+            Name = "Retry Exhausted Test",
+            Tasks =
+            [
+                new TaskDefinition
+                {
+                    Id = "waitForApi",
+                    Action = "rest",
+                    ActionValue = new Dictionary<string, object?>
+                    {
+                        ["method"] = "GET",
+                        ["url"] = "https://example.test/health"
+                    },
+                    Retries = 2,
+                    Until = "contains(result.body, 'ready')"
+                }
+            ]
+        };
+
+        var results = await runner.RunAsync(blueprint);
+
+        Assert.Equal("failed", results[0].Status);
+        Assert.Equal(2, results[0].Attempts);
+        Assert.Contains("until condition", results[0].Message);
+    }
+
     private sealed class StubHttpHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, Task<HttpResponseMessage>> _handler;

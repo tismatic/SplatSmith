@@ -58,7 +58,7 @@ public sealed class BlueprintLoader
                 id = $"task{tasks.Count + 1}";
             }
 
-            var action = ActionKeys.FirstOrDefault(key => map.ContainsKey(key));
+            var action = GetActionKey(map);
             var with = ToStringMap(GetValue(map, "with"));
             var args = ToStringList(GetValue(map, "args"));
 
@@ -70,12 +70,37 @@ public sealed class BlueprintLoader
                 Action = action ?? string.Empty,
                 ActionValue = action is null ? null : map[action],
                 With = with,
-                Args = args
+                Args = args,
+                Register = GetString(map, "register") ?? string.Empty,
+                FailedWhen = GetString(map, "failedWhen") ?? string.Empty,
+                ChangedWhen = GetString(map, "changedWhen") ?? string.Empty,
+                Timeout = GetString(map, "timeout") ?? string.Empty,
+                Retries = ParseInt(GetValue(map, "retries"), 1),
+                Delay = action == "delay" ? string.Empty : GetString(map, "delay") ?? string.Empty,
+                Until = GetString(map, "until") ?? string.Empty,
+                ShowOutput = ParseBool(GetValue(map, "showOutput"))
             });
         }
 
         return tasks;
     }
+
+    private static string? GetActionKey(IReadOnlyDictionary<string, object?> map)
+    {
+        var actions = ActionKeys.Where(map.ContainsKey).ToList();
+        if (actions.Count <= 1)
+        {
+            return actions.FirstOrDefault();
+        }
+
+        return actions.FirstOrDefault(action => action != "delay") ?? actions[0];
+    }
+
+    private static int ParseInt(object? value, int defaultValue) =>
+        int.TryParse(Convert.ToString(value), out var result) ? result : defaultValue;
+
+    private static bool ParseBool(object? value) =>
+        bool.TryParse(Convert.ToString(value), out var result) && result;
 
     private static Dictionary<string, object?> ReadYamlMap(string yaml)
     {

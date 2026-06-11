@@ -24,6 +24,7 @@ public sealed class DewitRunner
     public async Task<IReadOnlyList<TaskResult>> RunAsync(Blueprint blueprint, CancellationToken cancellationToken = default)
     {
         var results = new Dictionary<string, TaskResult>(StringComparer.OrdinalIgnoreCase);
+        var registers = new Dictionary<string, TaskResult>(StringComparer.OrdinalIgnoreCase);
         var ordered = new List<TaskResult>();
 
         foreach (var task in blueprint.Tasks)
@@ -39,9 +40,15 @@ public sealed class DewitRunner
                 continue;
             }
 
-            var renderedTask = RenderTask(task, BuildTemplateContext(blueprint, results));
-            var result = await RunTaskAsync(blueprint, renderedTask, cancellationToken).ConfigureAwait(false);
+            var renderedTask = RenderTask(task, BuildTemplateContext(blueprint, results, registers));
+            var result = await RunTaskWithRetriesAsync(blueprint, renderedTask, BuildTemplateContext(blueprint, results, registers), cancellationToken).ConfigureAwait(false);
+            result = ApplyConditions(renderedTask, result, BuildTemplateContext(blueprint, results, registers));
             results[task.Id] = result;
+            if (!string.IsNullOrWhiteSpace(task.Register))
+            {
+                registers[task.Register] = result;
+            }
+
             ordered.Add(result);
         }
 
@@ -56,10 +63,21 @@ public sealed class DewitRunner
         Action = task.Action,
         ActionValue = TemplateRenderer.RenderValue(task.ActionValue, context),
         With = TemplateRenderer.RenderMap(task.With, context),
-        Args = TemplateRenderer.RenderList(task.Args, context)
+        Args = TemplateRenderer.RenderList(task.Args, context),
+        Register = task.Register,
+        FailedWhen = task.FailedWhen,
+        ChangedWhen = task.ChangedWhen,
+        Timeout = Convert.ToString(TemplateRenderer.RenderValue(task.Timeout, context)) ?? string.Empty,
+        Retries = task.Retries,
+        Delay = Convert.ToString(TemplateRenderer.RenderValue(task.Delay, context)) ?? string.Empty,
+        Until = task.Until,
+        ShowOutput = task.ShowOutput
     };
 
-    private static Dictionary<string, object?> BuildTemplateContext(Blueprint blueprint, IReadOnlyDictionary<string, TaskResult> results)
+    private static Dictionary<string, object?> BuildTemplateContext(
+        Blueprint blueprint,
+        IReadOnlyDictionary<string, TaskResult> results,
+        IReadOnlyDictionary<string, TaskResult> registers)
     {
         var context = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in blueprint.Vars)
@@ -69,7 +87,27 @@ public sealed class DewitRunner
 
         context["vars"] = new Dictionary<string, object?>(blueprint.Vars, StringComparer.OrdinalIgnoreCase);
         context["tasks"] = results.ToDictionary(pair => pair.Key, pair => (object?)ToTemplateTaskResult(pair.Value), StringComparer.OrdinalIgnoreCase);
+        context["registers"] = registers.ToDictionary(pair => pair.Key, pair => (object?)ToTemplateTaskResult(pair.Value), StringComparer.OrdinalIgnoreCase);
         return context;
+    }
+
+    private static TaskResult ApplyConditions(TaskDefinition task, TaskResult result, Dictionary<string, object?> context)
+    {
+        context["result"] = ToTemplateTaskResult(result);
+        if (!string.IsNullOrWhiteSpace(task.FailedWhen) && ConditionEvaluator.Evaluate(task.FailedWhen, context))
+        {
+            return TaskResult.Failed(task.Id, $"failedWhen condition evaluated to true: {task.FailedWhen}", result.Output, result.Duration);
+        }
+
+        if (!result.IsSuccess || string.IsNullOrWhiteSpace(task.ChangedWhen))
+        {
+            return result;
+        }
+
+        var changed = ConditionEvaluator.Evaluate(task.ChangedWhen, context);
+        return changed
+            ? TaskResult.ChangedResult(task.Id, result.Message, result.Output, result.Duration)
+            : TaskResult.Ok(task.Id, result.Message, result.Output, result.Duration);
     }
 
     private static Dictionary<string, object?> ToTemplateTaskResult(TaskResult result)
@@ -132,6 +170,10 @@ public sealed class DewitRunner
             stopwatch.Stop();
             return result.WithDuration(stopwatch.Elapsed);
         }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             stopwatch.Stop();
@@ -139,9 +181,73 @@ public sealed class DewitRunner
         }
     }
 
+    private async Task<TaskResult> RunTaskWithRetriesAsync(
+        Blueprint blueprint,
+        TaskDefinition task,
+        Dictionary<string, object?> baseContext,
+        CancellationToken cancellationToken)
+    {
+        var attempts = Math.Max(1, task.Retries);
+        var retryDelay = string.IsNullOrWhiteSpace(task.Delay) ? TimeSpan.Zero : DurationParser.Parse(task.Delay);
+        TaskResult? lastResult = null;
+
+        for (var attempt = 1; attempt <= attempts; attempt++)
+        {
+            lastResult = await RunTaskAttemptAsync(blueprint, task, cancellationToken).ConfigureAwait(false);
+            var attemptContext = new Dictionary<string, object?>(baseContext, StringComparer.OrdinalIgnoreCase)
+            {
+                ["result"] = ToTemplateTaskResult(lastResult)
+            };
+
+            var untilMet = string.IsNullOrWhiteSpace(task.Until) || ConditionEvaluator.Evaluate(task.Until, attemptContext);
+            if (lastResult.IsSuccess && untilMet)
+            {
+                return lastResult.WithAttempts(attempt);
+            }
+
+            if (attempt < attempts && retryDelay > TimeSpan.Zero)
+            {
+                await Task.Delay(retryDelay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        lastResult ??= TaskResult.Failed(task.Id, "Task did not run.");
+        if (!string.IsNullOrWhiteSpace(task.Until) && lastResult.IsSuccess)
+        {
+            lastResult = TaskResult.Failed(task.Id, $"until condition was not met after {attempts} attempt(s): {task.Until}", lastResult.Output, lastResult.Duration);
+        }
+
+        return lastResult.WithAttempts(attempts);
+    }
+
+    private async Task<TaskResult> RunTaskAttemptAsync(Blueprint blueprint, TaskDefinition task, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(task.Timeout))
+        {
+            return await RunTaskAsync(blueprint, task, cancellationToken).ConfigureAwait(false);
+        }
+
+        var timeout = DurationParser.Parse(task.Timeout);
+        if (timeout <= TimeSpan.Zero)
+        {
+            return await RunTaskAsync(blueprint, task, cancellationToken).ConfigureAwait(false);
+        }
+
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(timeout);
+        try
+        {
+            return await RunTaskAsync(blueprint, task, timeoutCts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return TaskResult.Failed(task.Id, $"Task timed out after {timeout}.");
+        }
+    }
+
     private static async Task<TaskResult> RunDelayAsync(TaskDefinition task, CancellationToken cancellationToken)
     {
-        var delay = ParseDuration(Convert.ToString(task.ActionValue) ?? "0s");
+        var delay = DurationParser.Parse(Convert.ToString(task.ActionValue) ?? "0s");
         await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
         return TaskResult.Ok(task.Id, $"Waited {delay}.");
     }
@@ -253,9 +359,23 @@ public sealed class DewitRunner
         }
 
         process.Start();
-        var stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-        var stderr = await process.StandardError.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-        await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        string stdout;
+        string stderr;
+        try
+        {
+            stdout = await process.StandardOutput.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+            stderr = await process.StandardError.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+            await process.WaitForExitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(entireProcessTree: true);
+            }
+
+            throw;
+        }
 
         var output = new Dictionary<string, object?>
         {
@@ -272,27 +392,6 @@ public sealed class DewitRunner
         }
 
         return TaskResult.Failed(taskId, $"Command exited with code {process.ExitCode}.", output);
-    }
-
-    private static TimeSpan ParseDuration(string value)
-    {
-        value = value.Trim();
-        if (value.EndsWith("ms", StringComparison.OrdinalIgnoreCase) && int.TryParse(value[..^2], out var milliseconds))
-        {
-            return TimeSpan.FromMilliseconds(milliseconds);
-        }
-
-        if (value.EndsWith('s') && int.TryParse(value[..^1], out var seconds))
-        {
-            return TimeSpan.FromSeconds(seconds);
-        }
-
-        if (value.EndsWith('m') && int.TryParse(value[..^1], out var minutes))
-        {
-            return TimeSpan.FromMinutes(minutes);
-        }
-
-        return int.TryParse(value, out var rawSeconds) ? TimeSpan.FromSeconds(rawSeconds) : TimeSpan.Zero;
     }
 
     private static string ToPowerShellLiteral(object? value) => value switch
@@ -314,6 +413,7 @@ file static class TaskResultExtensions
         Changed = result.Changed,
         Message = result.Message,
         Output = result.Output,
-        Duration = duration
+        Duration = duration,
+        Attempts = result.Attempts
     };
 }

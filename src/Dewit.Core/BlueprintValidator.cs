@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Dewit.Core;
 
 public sealed class BlueprintValidator
@@ -22,6 +24,7 @@ public sealed class BlueprintValidator
         }
 
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var registers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var task in blueprint.Tasks)
         {
             if (!ids.Add(task.Id))
@@ -61,6 +64,22 @@ public sealed class BlueprintValidator
                     errors.Add($"Task '{task.Id}' rest action requires a url.");
                 }
             }
+
+            if (!string.IsNullOrWhiteSpace(task.Register))
+            {
+                if (!Regex.IsMatch(task.Register, "^[A-Za-z_][A-Za-z0-9_]*$"))
+                {
+                    errors.Add($"Task '{task.Id}' register name '{task.Register}' is invalid.");
+                }
+                else if (IsReservedRegisterName(task.Register))
+                {
+                    errors.Add($"Task '{task.Id}' register name '{task.Register}' is reserved.");
+                }
+                else if (!registers.Add(task.Register))
+                {
+                    errors.Add($"Register name '{task.Register}' is duplicated.");
+                }
+            }
         }
 
         foreach (var task in blueprint.Tasks)
@@ -87,4 +106,9 @@ public sealed class BlueprintValidator
         var map = BlueprintLoader.ToStringMap(task.ActionValue);
         return BlueprintLoader.GetString(map, "command");
     }
+
+    private static bool IsReservedRegisterName(string name) => name.Equals("vars", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("tasks", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("registers", StringComparison.OrdinalIgnoreCase)
+        || name.Equals("result", StringComparison.OrdinalIgnoreCase);
 }

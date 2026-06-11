@@ -1,0 +1,14 @@
+name: Get AD user
+
+vars:
+  name: npeltier
+
+tasks:
+  - id: getuser
+    shell: "pwsh -c Get-aduser {{ name }}"
+
+  - id: printMessage
+    log: "Previous task returned: {{ tasks.getuser.stdout }}"
+    dependsOn: getuser
+
+

@@ -1,0 +1,12 @@
+name: Conditions and Registers
+
+tasks:
+  - id: checkDns
+    shell: "echo nameserver 8.8.8.8"
+    register: dns_check
+    failedWhen: "!contains(result.stdout, '8.8.8.8')"
+    changedWhen: false
+
+  - id: reportDns
+    log: "DNS check output: {{ registers.dns_check.stdout }}"
+    dependsOn: checkDns

@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Dewit.Core;
 using Spectre.Console;
 using Spectre.Console.Cli;
@@ -14,7 +16,7 @@ app.Configure(config =>
 
 return app.Run(args);
 
-internal sealed class BlueprintSettings : CommandSettings
+internal class BlueprintSettings : CommandSettings
 {
     [CommandArgument(0, "<BLUEPRINT>")]
     [Description("Path to the blueprint YAML file.")]
@@ -91,9 +93,9 @@ internal sealed class PlanCommand : Command<BlueprintSettings>
     }
 }
 
-internal sealed class RunCommand : AsyncCommand<BlueprintSettings>
+internal sealed class RunCommand : AsyncCommand<RunSettings>
 {
-    protected override async Task<int> ExecuteAsync(CommandContext context, BlueprintSettings settings, CancellationToken cancellationToken)
+    protected override async Task<int> ExecuteAsync(CommandContext context, RunSettings settings, CancellationToken cancellationToken)
     {
         var (blueprint, errors) = ValidateCommand.LoadAndValidate(settings);
         if (errors.Count > 0)
@@ -104,7 +106,9 @@ internal sealed class RunCommand : AsyncCommand<BlueprintSettings>
 
         AnsiConsole.Write(new Rule($"[bold]DEWIT: {Markup.Escape(blueprint.Name)}[/]").RuleStyle("grey"));
         var runner = new DewitRunner();
+        var startedAt = DateTimeOffset.UtcNow;
         var results = await runner.RunAsync(blueprint, cancellationToken).ConfigureAwait(false);
+        var finishedAt = DateTimeOffset.UtcNow;
 
         foreach (var task in blueprint.Tasks)
         {
@@ -113,7 +117,32 @@ internal sealed class RunCommand : AsyncCommand<BlueprintSettings>
         }
 
         WriteSummary(results);
+
+        if (!string.IsNullOrWhiteSpace(settings.Log))
+        {
+            WriteLog(settings.Log, RunRecord.Create(blueprint, settings.Blueprint, startedAt, finishedAt, results));
+            AnsiConsole.MarkupLine($"LOG {Markup.Escape(Path.GetFullPath(settings.Log))}");
+        }
+
         return results.Any(result => result.Status == "failed") ? 1 : 0;
+    }
+
+    private static void WriteLog(string path, RunRecord record)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var parent = Path.GetDirectoryName(fullPath);
+        if (!string.IsNullOrWhiteSpace(parent))
+        {
+            Directory.CreateDirectory(parent);
+        }
+
+        var json = JsonSerializer.Serialize(record, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        });
+        File.WriteAllText(fullPath, json);
     }
 
     private static void WriteTaskResult(TaskDefinition task, TaskResult result)
@@ -130,10 +159,11 @@ internal sealed class RunCommand : AsyncCommand<BlueprintSettings>
         var status = result.Status.ToUpperInvariant().PadRight(7);
         AnsiConsole.MarkupLine($"TASK [[{Markup.Escape(task.DisplayName)}]] [{color}]{status}[/] {Markup.Escape(result.Message)}");
 
-        if (result.Status == "failed" && result.Output is IReadOnlyDictionary<string, object?> output)
+        if ((task.ShowOutput || result.Status == "failed") && result.Output is IReadOnlyDictionary<string, object?> output)
         {
             WriteProcessOutput(output, "stderr");
             WriteProcessOutput(output, "stdout");
+            WriteProcessOutput(output, "body");
         }
     }
 
@@ -163,4 +193,11 @@ internal sealed class RunCommand : AsyncCommand<BlueprintSettings>
         AnsiConsole.WriteLine();
         AnsiConsole.MarkupLine($"SUMMARY ok={ok} changed={changed} skipped={skipped} failed={failed}");
     }
+}
+
+internal sealed class RunSettings : BlueprintSettings
+{
+    [CommandOption("--log <LOG>")]
+    [Description("Optional path to write a JSON run log.")]
+    public string? Log { get; init; }
 }

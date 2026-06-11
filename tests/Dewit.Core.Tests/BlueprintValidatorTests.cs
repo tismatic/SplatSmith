@@ -26,4 +26,22 @@ public sealed class BlueprintValidatorTests
 
         Assert.Contains(errors, error => error.Contains("unknown task 'missing'", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void Validate_FailsDuplicateRegisterNames()
+    {
+        var blueprint = new Blueprint
+        {
+            Name = "Bad Registers",
+            Tasks =
+            [
+                new TaskDefinition { Id = "one", Action = "log", ActionValue = "one", Register = "value" },
+                new TaskDefinition { Id = "two", Action = "log", ActionValue = "two", Register = "value" }
+            ]
+        };
+
+        var errors = new BlueprintValidator().Validate(blueprint);
+
+        Assert.Contains(errors, error => error.Contains("Register name 'value' is duplicated", StringComparison.OrdinalIgnoreCase));
+    }
 }

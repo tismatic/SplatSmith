@@ -8,6 +8,7 @@ public sealed class TaskResult
     public string Message { get; init; } = string.Empty;
     public object? Output { get; init; }
     public TimeSpan Duration { get; init; }
+    public int Attempts { get; init; } = 1;
 
     public bool IsSuccess => Status is "ok" or "changed";
 
@@ -22,4 +23,15 @@ public sealed class TaskResult
 
     public static TaskResult Skipped(string taskId, string message) =>
         new() { TaskId = taskId, Status = "skipped", Message = message };
+
+    public TaskResult WithAttempts(int attempts) => new()
+    {
+        TaskId = TaskId,
+        Status = Status,
+        Changed = Changed,
+        Message = Message,
+        Output = Output,
+        Duration = Duration,
+        Attempts = attempts
+    };
 }

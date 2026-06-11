@@ -1,4 +1,5 @@
 name: PowerShell Provider Test
+showOutput: true
 
 vars:
   name: Dewit
@@ -9,6 +10,7 @@ tasks:
     with:
       Name: "{{ name }}"
       Enabled: true
+    showOutput: true
 
   - id: done
     log: "PowerShell task completed"
